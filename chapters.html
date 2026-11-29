@@ -32,7 +32,44 @@
         <p class="count" id="toc-count">Loading&hellip;</p>
       </div>
 
+      <div class="shelf" id="book-shelf" role="group" aria-label="Books"></div>
+
       <div class="toc-tools">
+        <div class="vol-menu" id="vol-menu" hidden>
+          <button
+            id="vol-trigger"
+            class="vol-trigger"
+            type="button"
+            aria-haspopup="listbox"
+            aria-expanded="false"
+            aria-controls="vol-list"
+          >
+            <span class="vol-trigger-text">
+              <span class="vol-trigger-label">Volume</span>
+              <span class="vol-trigger-value" id="vol-current">All volumes</span>
+            </span>
+            <svg
+              class="vol-chevron"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+            >
+              <path d="m6 9 6 6 6-6" />
+            </svg>
+          </button>
+          <ul
+            class="vol-list"
+            id="vol-list"
+            role="listbox"
+            aria-label="Volumes"
+            tabindex="-1"
+            hidden
+          ></ul>
+        </div>
         <label class="search">
           <svg
             viewBox="0 0 24 24"
@@ -60,9 +97,10 @@
             clear
           </button>
         </label>
-        <a class="btn" href="read.html?view=all">Read all on one page</a>
+        <a class="btn" id="read-all" href="read.html?view=all">Read all on one page</a>
       </div>
 
+      <div class="vol-banner" id="vol-banner" hidden></div>
       <ul class="toc" id="toc-list"></ul>
       <nav class="pager" id="pager" aria-label="Chapter pages"></nav>
     </main>

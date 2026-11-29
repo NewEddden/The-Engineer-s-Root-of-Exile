@@ -16,6 +16,9 @@
   const params = new URLSearchParams(location.search);
 
   const view = params.get("view");
+  // Which book. Book 1 links carry no book parameter; see data.js.
+  let bookN = parseInt(params.get("book") || "1", 10) || 1;
+  let volumes = [];
   const isAll = view === "all";
   const isFrom = view === "from";
   const isRange = view === "range";
@@ -86,7 +89,7 @@
   if (isMany) mode = "read"; // listening is one chapter at a time
 
   function singleHref(n, extra) {
-    let href = "read.html?ch=" + encodeURIComponent(n);
+    let href = "read.html?ch=" + encodeURIComponent(n) + EROE.bookParam(bookN);
     if (mode === "listen") href += "&mode=listen";
     if (extra) href += extra;
     return href;
@@ -212,8 +215,12 @@
   }
 
   const currentFromUrl = params.get("ch") || params.get("start") || 1;
-  elSep.href = "read.html?ch=" + encodeURIComponent(currentFromUrl);
-  elAll.href = "read.html?view=all";
+  function setViewLinks() {
+    elSep.href =
+      "read.html?ch=" + encodeURIComponent(currentFromUrl) + EROE.bookParam(bookN);
+    elAll.href = "read.html?view=all" + EROE.bookParam(bookN);
+  }
+  setViewLinks();
 
   elFrom.addEventListener("click", () => {
     picked = "from";
@@ -229,7 +236,9 @@
   fromPicker.addEventListener("submit", (e) => {
     e.preventDefault();
     location.href =
-      "read.html?view=from&ch=" + encodeURIComponent(selFromStart.value);
+      "read.html?view=from&ch=" +
+      encodeURIComponent(selFromStart.value) +
+      EROE.bookParam(bookN);
   });
 
   rangePicker.addEventListener("submit", (e) => {
@@ -237,7 +246,8 @@
     let a = parseInt(selRangeStart.value, 10);
     let b = parseInt(selRangeEnd.value, 10);
     if (a > b) [a, b] = [b, a];
-    location.href = "read.html?view=range&start=" + a + "&end=" + b;
+    location.href =
+      "read.html?view=range&start=" + a + "&end=" + b + EROE.bookParam(bookN);
   });
 
   // Fill the picker dropdowns once chapters load.
@@ -302,14 +312,28 @@
   let currentChapter = null;
   let currentIndex = -1;
 
+  // Chapters are grouped under their volume when the book has volumes.
   function fillSelect(sel, chapters, ch) {
     sel.innerHTML = "";
+    let group = null;
+    let groupVol;
     chapters.forEach((c) => {
+      if (volumes.length && c.volume !== groupVol) {
+        groupVol = c.volume;
+        const v = volumes.find((x) => x.n === c.volume);
+        if (v) {
+          group = document.createElement("optgroup");
+          group.label = "Volume " + (v.numeral || v.n) + " \u00b7 " + v.title;
+          sel.appendChild(group);
+        } else {
+          group = null;
+        }
+      }
       const opt = document.createElement("option");
       opt.value = c.n;
       opt.textContent = "Chapter " + c.n + ": " + c.title;
       if (c.n === ch.n) opt.selected = true;
-      sel.appendChild(opt);
+      (group || sel).appendChild(opt);
     });
     sel.onchange = () => {
       location.href = singleHref(sel.value);
@@ -364,7 +388,7 @@
     elContent.innerHTML = '<div class="loading">Loading chapter&hellip;</div>';
 
     try {
-      elContent.innerHTML = await extractContent(EROE.fileHref(ch.slug));
+      elContent.innerHTML = await extractContent(EROE.chapterFile(ch));
       window.scrollTo({ top: 0 });
       Player.contentReady(elContent);
     } catch (e) {
@@ -399,7 +423,7 @@
     try {
       const parts = await Promise.all(
         list.map((c) =>
-          extractContent(EROE.fileHref(c.slug))
+          extractContent(EROE.chapterFile(c))
             .then((body) => ({ c, body }))
             .catch(() => ({
               c,
@@ -742,8 +766,12 @@
   applyMode();
   applyPicked();
 
-  EROE.load()
-    .then(({ chapters }) => {
+  EROE.load(bookN)
+    .then(({ chapters, book, volumes: vols }) => {
+      // The book actually loaded (an unpublished ?book= falls back to Book 1).
+      bookN = book.n;
+      volumes = vols || [];
+      setViewLinks();
       if (!chapters.length) {
         showError(new Error("chapters.json is empty."));
         return;

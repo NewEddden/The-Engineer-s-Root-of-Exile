@@ -1,0 +1,48 @@
+{
+  "_note": "The shelf. One entry per book. status 'published' makes a book clickable on the Chapters page; 'coming' shows it greyed out with a 'Soon' tag. To publish a book: put its chapter list at 'data' (same shape as chapters.json), its chapter files in 'dir', fill in its volumes, and set status to 'published'. Volumes are labels over chapter numbers (from/to inclusive); a 'volume' field on a chapter row in the book's data file overrides the ranges. Book 1 volumes: notes repo plans/book-1-volumes.md (CB-530).",
+  "books": [
+    {
+      "n": 1,
+      "label": "Book One",
+      "numeral": "I",
+      "status": "published",
+      "data": "assets/data/chapters.json",
+      "dir": "chapters/",
+      "volumes": [
+        { "n": 1, "numeral": "I", "title": "First Light", "from": 1, "to": 69 },
+        { "n": 2, "numeral": "II", "title": "Four Baronies", "from": 70, "to": 151 },
+        { "n": 3, "numeral": "III", "title": "Duke", "from": 152, "to": 225 },
+        { "n": 4, "numeral": "IV", "title": "Seed Coat", "from": 226, "to": 286 },
+        { "n": 5, "numeral": "V", "title": "Gold Roses", "from": 287, "to": 350 },
+        { "n": 6, "numeral": "VI", "title": "Beyond the Map", "from": 351, "to": 391 }
+      ]
+    },
+    {
+      "n": 2,
+      "label": "Book Two",
+      "numeral": "II",
+      "status": "coming",
+      "data": "assets/data/book-2.json",
+      "dir": "chapters/book-2/",
+      "volumes": []
+    },
+    {
+      "n": 3,
+      "label": "Book Three",
+      "numeral": "III",
+      "status": "coming",
+      "data": "assets/data/book-3.json",
+      "dir": "chapters/book-3/",
+      "volumes": []
+    },
+    {
+      "n": 4,
+      "label": "Book Four",
+      "numeral": "IV",
+      "status": "coming",
+      "data": "assets/data/book-4.json",
+      "dir": "chapters/book-4/",
+      "volumes": []
+    }
+  ]
+}
