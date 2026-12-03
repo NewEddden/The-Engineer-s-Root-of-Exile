@@ -1393,6 +1393,11 @@ a.mini:hover {
     10px 0 0 rgba(201, 162, 75, 0.14);
 }
 
+/* Chapter selection sits under the player in the Listen tab. */
+.is-listening #pane-read {
+  margin-top: 26px;
+}
+
 /* Floating play/pause while the player is off screen. */
 .mini-play {
   position: fixed;

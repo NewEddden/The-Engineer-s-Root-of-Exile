@@ -88,7 +88,6 @@
     params.get("mode") === "listen" || params.get("mode") === "read"
       ? params.get("mode")
       : store.get("eroe.mode", "read");
-  if (isMany) mode = "read"; // listening is one chapter at a time
 
   function singleHref(n, extra) {
     let href = "read.html?ch=" + encodeURIComponent(n) + EROE.bookParam(bookN);
@@ -151,24 +150,18 @@
     const listen = mode === "listen";
     tabRead.setAttribute("aria-selected", String(!listen));
     tabListen.setAttribute("aria-selected", String(listen));
-    paneRead.hidden = listen;
+    // Chapter selection shows in both tabs; while listening it sits under
+    // the player.
     paneListen.hidden = !listen;
+    if (listen) paneRead.before(paneListen);
+    else paneListen.before(paneRead);
     document.body.classList.toggle("is-listening", listen);
     Player.refreshMini();
+    if (listen) Player.preload();
   }
 
   function switchMode(next) {
     if (next === mode) return;
-
-    // Listening needs a single chapter. From a multi-chapter view,
-    // jump to the first chapter of what was on screen.
-    if (next === "listen" && isMany) {
-      store.set("eroe.mode", "listen");
-      const first = params.get("ch") || params.get("start") || 1;
-      location.href =
-        "read.html?ch=" + encodeURIComponent(first) + "&mode=listen";
-      return;
-    }
 
     mode = next;
     store.set("eroe.mode", mode);
@@ -460,11 +453,15 @@
         .map(
           ({ body }, i) =>
             (i > 0 ? '<hr class="all-sep">' : "") +
-            "<section>" +
+            '<section data-ch="' +
+            list[i].n +
+            '">' +
             body +
             "</section>",
         )
         .join("");
+      Player.setRange(list, title);
+      Player.contentReady(elContent, false);
     } catch (e) {
       showError(e);
     }
@@ -518,6 +515,8 @@
     let seeking = false;
     let wantAutoplay = false;
     let playerOnScreen = true;
+    let range = null; // chapters, when listening across several
+    let curSection = null; // <section> being read, in a range
 
     function savePrefs() {
       store.set("eroe.listen", prefs);
@@ -624,6 +623,7 @@
         const info =
           (await engine.load({
             chapter,
+            key: "b" + bookN + ":" + chapter.n,
             text: contentEl.innerText,
             element: contentEl,
             rate: prefs.rate,
@@ -635,9 +635,11 @@
             },
             onState: (s) => setStatus(s),
             onError: (msg) => note(msg),
+            onNote: (msg) => note(msg),
+            onBlock: onBlock,
             onEnded: () => {
               setStatus("ended");
-              if (next) goToChapter(next, true);
+              if (!range && next) goToChapter(next, true);
             },
           })) || {};
         loadedFor = chapter.n;
@@ -650,6 +652,16 @@
         setStatus("idle");
         note("Could not prepare audio: " + (e && e.message ? e.message : e));
         return false;
+      }
+    }
+
+    // Get the engine ready as soon as the text is on screen in the Listen
+    // tab, so tapping a line works before play has been pressed.
+    async function preload() {
+      if (!engine || !contentEl || mode !== "listen" || state === "playing")
+        return;
+      if (await ensureLoaded()) {
+        if (state === "paused") setStatus("idle");
       }
     }
 
@@ -689,24 +701,69 @@
       };
       safe("play", togglePlay);
       safe("pause", pause);
-      safe("previoustrack", prev ? () => skipTo(prev) : null);
-      safe("nexttrack", next ? () => skipTo(next) : null);
+      safe("previoustrack", range || prev ? goPrev : null);
+      safe("nexttrack", range || next ? goNext : null);
     }
 
     // Player prev/next swap chapters in place and keep playing if it was.
+    // In a range they move between the chapters already on the page.
     function skipTo(target) {
       if (!target) return;
       goToChapter(target, state === "playing");
     }
 
+    function sections() {
+      return contentEl
+        ? Array.from(contentEl.querySelectorAll("section[data-ch]"))
+        : [];
+    }
+
+    async function skipSection(dir) {
+      const list = sections();
+      if (!list.length || !engine || !engine.seekToElement) return;
+      let i = list.indexOf(curSection);
+      if (i === -1) i = 0;
+      const target = list[i + dir];
+      if (!target) return;
+      const wasPlaying = state === "playing";
+      if (!(await ensureLoaded())) return;
+      engine.seekToElement(target, wasPlaying);
+      onBlock(target);
+    }
+
+    // The engine moved to a new paragraph. In a range, keep the title on
+    // the chapter being read.
+    function onBlock(el) {
+      if (!range || !el) return;
+      const sec = el.closest("section[data-ch]");
+      if (!sec || sec === curSection) return;
+      curSection = sec;
+      const n = parseInt(sec.dataset.ch, 10);
+      const c = range.find((x) => x.n === n);
+      if (!c) return;
+      elTitle.textContent = "Chapter " + c.n + ": " + c.title;
+      setMediaMetadata("Ch " + c.n + ": " + c.title);
+      const list = sections();
+      const i = list.indexOf(sec);
+      btnPrev.disabled = i <= 0;
+      btnNext.disabled = i === -1 || i >= list.length - 1;
+    }
+
+    const goPrev = () => (range ? skipSection(-1) : skipTo(prev));
+    const goNext = () => (range ? skipSection(1) : skipTo(next));
+
     // ---- control wiring ----
     btnPlay.addEventListener("click", togglePlay);
     if (btnMini) btnMini.addEventListener("click", togglePlay);
-    btnPrev.addEventListener("click", () => skipTo(prev));
-    btnNext.addEventListener("click", () => skipTo(next));
+    btnPrev.addEventListener("click", goPrev);
+    btnNext.addEventListener("click", goNext);
 
     selSpeed.value = String(prefs.rate);
-    if (!selSpeed.value) selSpeed.value = "1";
+    if (!selSpeed.value) {
+      // A saved speed that's no longer in the list: back to normal.
+      selSpeed.value = "1";
+      prefs.rate = 1;
+    }
     selSpeed.addEventListener("change", () => {
       prefs.rate = parseFloat(selSpeed.value);
       savePrefs();
@@ -749,6 +806,8 @@
     return {
       setChapter(ch) {
         if (engine && state === "playing") engine.pause();
+        range = null;
+        curSection = null;
         chapter = ch;
         elTitle.textContent = "Chapter " + ch.n + ": " + ch.title;
         loadedFor = null;
@@ -767,14 +826,34 @@
         btnNext.title = n ? "Chapter " + n.n + ": " + n.title : "";
         wireMediaSession();
       },
+      // Several chapters on one page, read as one long listen.
+      setRange(list, title) {
+        if (engine && state === "playing") engine.pause();
+        range = list;
+        curSection = null;
+        chapter = {
+          n: "r" + list[0].n + "-" + list[list.length - 1].n,
+          title,
+        };
+        elTitle.textContent = title;
+        loadedFor = null;
+        setStatus("idle");
+        setDuration(NaN);
+        setTime(0);
+        btnPrev.disabled = true;
+        btnNext.disabled = list.length < 2;
+        btnPrev.title = btnNext.title = "";
+        wireMediaSession();
+      },
       contentReady(el, autoplay) {
         contentEl = el;
         wantAutoplay = !!autoplay;
         if (engine && mode === "listen" && wantAutoplay) {
           wantAutoplay = false;
           togglePlay();
-        }
+        } else preload();
       },
+      preload: () => preload(),
       register(e) {
         engine = e;
         loadedFor = null;
@@ -787,7 +866,7 @@
         if (contentEl && mode === "listen" && wantAutoplay) {
           wantAutoplay = false;
           togglePlay();
-        }
+        } else preload();
       },
       pause,
       refreshMini: () => updateMini(),

@@ -11,7 +11,9 @@
      highlighted and the page scrolls to keep it in view, then moves on to the
      next one. Long paragraphs are sent to the voice in sentence-sized pieces,
      because Chrome's Google voices stop dead partway through long passages.
-     While listening, tap any paragraph to jump to it.
+     While listening, tap any word to read on from there. The spot you
+     stopped at is remembered per chapter (or range), so a reload picks up
+     where you left off.
 
    Time and the seek bar are estimates. Speech engines don't report a length,
    so it is worked out from the text and corrected as the voice reads.
@@ -32,20 +34,64 @@
 
   let voiceCache = [];
 
+  // Apple's joke voices (robots, bells, whispering). Useless for a novel.
+  const NOVELTY = new Set(
+    [
+      "Albert", "Bad News", "Bahh", "Bells", "Boing", "Bubbles", "Cellos",
+      "Deranged", "Good News", "Hysterical", "Jester", "Organ", "Pipe Organ",
+      "Superstar", "Trinoids", "Whisper", "Wobble", "Zarvox", "Bruce",
+      "Fred", "Junior", "Ralph", "Kathy", "Agnes", "Victoria", "Princess",
+    ].map((n) => n.toLowerCase()),
+  );
+  const isNovelty = (v) =>
+    NOVELTY.has((v.name || "").toLowerCase()) ||
+    /speech\.synthesis\.voice\./i.test(v.voiceURI || "");
+
+  // Better-sounding voices first when the device names no default.
+  const PREFERRED = [
+    "google uk english female", "microsoft sonia", "microsoft libby",
+    "serena", "kate", "stephanie", "martha", "daniel", "arthur",
+    "samantha", "ava", "allison", "karen", "moira", "tessa",
+    "google us english", "microsoft aria", "microsoft jenny", "microsoft zira",
+  ];
+  const rank = (v) => {
+    const n = (v.name || "").toLowerCase();
+    const i = PREFERRED.findIndex((p) => n.startsWith(p));
+    return i === -1 ? PREFERRED.length : i;
+  };
+  const quality = (v) => {
+    const s = (v.voiceURI || "") + " " + (v.name || "");
+    if (/premium/i.test(s)) return 2;
+    if (/enhanced/i.test(s)) return 1;
+    return 0;
+  };
+
   function readVoices() {
     const all = synth.getVoices() || [];
     // The book is in English; other-language voices read it badly.
     const en = all.filter((v) => /^en([-_]|$)/i.test(v.lang || ""));
-    const list = (en.length ? en : all).slice();
-    // Device default first, then on-device voices, then the rest by name.
+    let list = (en.length ? en : all).filter((v) => !isNovelty(v));
+    if (!list.length) list = en.length ? en : all;
+    list = list.slice();
+    // Device default first, then known good voices (higher quality first),
+    // then the rest by name.
     list.sort(
       (a, b) =>
         (b.default ? 1 : 0) - (a.default ? 1 : 0) ||
-        (b.localService ? 1 : 0) - (a.localService ? 1 : 0) ||
+        rank(a) - rank(b) ||
+        quality(b) - quality(a) ||
         a.name.localeCompare(b.name),
     );
     voiceCache = list;
     return list;
+  }
+
+  function voiceLabel(v) {
+    const q = quality(v);
+    // iPhones list some voices twice (basic and Enhanced/Premium download).
+    const tag = q === 2 ? " Premium" : q === 1 ? " Enhanced" : "";
+    const name = /enhanced|premium/i.test(v.name) ? v.name : v.name + tag;
+    return name + (v.lang ? " (" + v.lang + ")" : "");
   }
 
   // Voices often arrive a moment after page load (Chrome loads them lazily).
@@ -146,6 +192,8 @@
   let pieces = []; // { text, el, start, len }
   let totalChars = 0;
   let idx = 0; // piece being read (or next to read)
+  let startAt = 0; // characters into pieces[idx] to start from (tapped word)
+  let key = ""; // which chapter/range, for remembering the spot
   let playing = false;
   let rate = 1;
   let volume = 0.8;
@@ -157,6 +205,7 @@
   let watchdog = null;
   let lastEl = null;
   let lastUserScroll = 0;
+  let everStarted = false; // speech has worked at least once on this page
 
   // Characters per second at rate 1. Starts at a typical narration pace
   // and is corrected from what the voice actually does.
@@ -168,10 +217,10 @@
 
   function reportTime() {
     if (!opts || !pieces.length) return;
-    let chars = idx < pieces.length ? pieces[idx].start : totalChars;
+    let chars = idx < pieces.length ? pieces[idx].start + startAt : totalChars;
     if (playing && current && idx < pieces.length) {
       const spoken = ((Date.now() - pieceStart) / 1000) * cps * rate;
-      chars += Math.min(spoken, pieces[idx].len);
+      chars += Math.min(spoken, pieces[idx].len - startAt);
     }
     opts.onTime(timeAt(chars), duration());
   }
@@ -192,6 +241,7 @@
     lastEl = el;
     if (!el) return;
     el.classList.add("is-current");
+    if (opts && opts.onBlock) opts.onBlock(el);
     follow(el);
   }
 
@@ -244,6 +294,40 @@
     if (document.visibilityState === "visible" && playing) holdScreen();
   });
 
+  // ---- remembering the spot ----
+
+  const POS_KEY = "eroe.listenPos";
+  function readPositions() {
+    try {
+      return JSON.parse(localStorage.getItem(POS_KEY)) || {};
+    } catch (e) {
+      return {};
+    }
+  }
+  function writePositions(all) {
+    try {
+      // Keep the 40 most recent.
+      const keep = Object.entries(all)
+        .sort((a, b) => b[1].t - a[1].t)
+        .slice(0, 40);
+      localStorage.setItem(POS_KEY, JSON.stringify(Object.fromEntries(keep)));
+    } catch (e) {
+      /* storage blocked, fine */
+    }
+  }
+  function savePosition() {
+    if (!key) return;
+    const all = readPositions();
+    all[key] = { i: idx, n: pieces.length, t: Date.now() };
+    writePositions(all);
+  }
+  function clearPosition() {
+    if (!key) return;
+    const all = readPositions();
+    delete all[key];
+    writePositions(all);
+  }
+
   // ---- speaking ----
 
   function stopSpeech() {
@@ -261,9 +345,13 @@
 
     const myGen = ++gen;
     const piece = pieces[idx];
+    const from = startAt;
     highlight(piece.el);
+    savePosition();
 
-    const u = new SpeechSynthesisUtterance(piece.text);
+    const u = new SpeechSynthesisUtterance(
+      from ? piece.text.slice(from) : piece.text,
+    );
     const v = findVoice(voiceId);
     if (v) {
       u.voice = v;
@@ -276,13 +364,17 @@
     const next = () => {
       if (ended || myGen !== gen) return;
       ended = true;
-      learnPace(piece.len, Date.now() - pieceStart);
+      learnPace(piece.len - from, Date.now() - pieceStart);
       idx++;
+      startAt = 0;
       speakCurrent();
     };
 
+    let started = false;
     u.onstart = () => {
       if (myGen !== gen) return;
+      started = true;
+      everStarted = true;
       pieceStart = Date.now();
     };
     u.onend = next;
@@ -313,6 +405,20 @@
     let quiet = 0;
     watchdog = setInterval(() => {
       if (myGen !== gen) return clearInterval(watchdog);
+      // The voice never started at all: stop rather than race silently
+      // through the chapter.
+      if (!started && !everStarted) {
+        if (Date.now() - pieceStart < 5000) return;
+        playing = false;
+        stopSpeech();
+        releaseScreen();
+        opts.onState("paused");
+        if (opts.onError)
+          opts.onError(
+            "The voice didn't start. Try another voice, or tap play again.",
+          );
+        return;
+      }
       if (synth.speaking || synth.pending) {
         quiet = 0;
         return;
@@ -322,13 +428,26 @@
     }, 1000);
   }
 
+  // iPhones mute website speech when the phone is on Silent.
+  const isIOS =
+    /iP(hone|ad|od)/.test(navigator.userAgent) ||
+    (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+  let silentHintShown = false;
+
   function start() {
     playing = true;
+    if (isIOS && !silentHintShown && opts && opts.onNote) {
+      silentHintShown = true;
+      opts.onNote("No sound? Turn off Silent mode. iPhones mute website speech while on Silent.");
+    }
     holdScreen();
     clearInterval(ticker);
     ticker = setInterval(reportTime, 250);
+    if (synth.paused) synth.resume(); // iOS can be left paused
     // Chrome can drop an utterance queued right after cancel(); give it a beat.
-    if (synth.speaking || synth.pending) {
+    // Only cancel our own speech: cancelling the silent iOS unlock line and
+    // speaking again outside the tap gets blocked on iPhone.
+    if (current) {
       stopSpeech();
       ticker = setInterval(reportTime, 250);
       setTimeout(speakCurrent, 80);
@@ -343,6 +462,8 @@
     releaseScreen();
     highlight(null);
     idx = pieces.length;
+    startAt = 0;
+    clearPosition();
     reportTime();
     if (opts && opts.onEnded) opts.onEnded();
   }
@@ -354,8 +475,9 @@
     start();
   }
 
-  function jumpTo(i, andPlay) {
+  function jumpTo(i, andPlay, offset) {
     idx = Math.max(0, Math.min(i, pieces.length - 1));
+    startAt = offset || 0;
     if (andPlay) {
       if (!playing) opts.onState("playing");
       stopSpeech();
@@ -366,7 +488,29 @@
     }
   }
 
-  // Tap a paragraph while listening to start reading from it.
+  // How many characters into the paragraph's text the tap landed.
+  function tapOffset(e, block) {
+    let node = null;
+    let off = 0;
+    if (document.caretPositionFromPoint) {
+      const p = document.caretPositionFromPoint(e.clientX, e.clientY);
+      if (p) (node = p.offsetNode), (off = p.offset);
+    } else if (document.caretRangeFromPoint) {
+      const r = document.caretRangeFromPoint(e.clientX, e.clientY);
+      if (r) (node = r.startContainer), (off = r.startOffset);
+    }
+    if (!node || !block.contains(node)) return 0;
+    try {
+      const r = document.createRange();
+      r.setStart(block, 0);
+      r.setEnd(node, off);
+      return r.toString().replace(/\s+/g, " ").replace(/^ /, "").length;
+    } catch (e2) {
+      return 0;
+    }
+  }
+
+  // Tap any word while listening to read on from that word.
   function onContentClick(e) {
     if (!opts || !document.body.classList.contains("is-listening")) return;
     if (e.target.closest("a, button, input, select, textarea")) return;
@@ -374,8 +518,26 @@
     if (sel && String(sel).trim()) return; // they were selecting text
     const block = e.target.closest(".tts-para");
     if (!block || !root.contains(block)) return;
-    const i = pieces.findIndex((p) => p.el === block);
-    if (i !== -1) jumpTo(i, true);
+
+    prime();
+    const off = tapOffset(e, block);
+    let pos = 0;
+    for (let i = 0; i < pieces.length; i++) {
+      const p = pieces[i];
+      if (p.el !== block) continue;
+      const lastInBlock =
+        i + 1 >= pieces.length || pieces[i + 1].el !== block;
+      if (off < pos + p.len + 1 || lastInBlock) {
+        let inner = Math.max(0, Math.min(off - pos, p.len));
+        // Back up to the start of the tapped word.
+        if (inner > 0 && p.text[inner - 1] !== " ")
+          inner = p.text.lastIndexOf(" ", inner - 1) + 1;
+        if (inner >= p.len - 1) inner = 0;
+        jumpTo(i, true, inner);
+        return;
+      }
+      pos += p.len + 1;
+    }
   }
 
   // Unlock speech on iOS: the first speak must happen inside the tap itself,
@@ -406,10 +568,7 @@
   const engine = {
     voices() {
       return waitForVoices().then((list) =>
-        list.map((v) => ({
-          id: v.voiceURI,
-          name: v.name + (v.lang ? " (" + v.lang + ")" : ""),
-        })),
+        list.map((v) => ({ id: v.voiceURI, name: voiceLabel(v) })),
       );
     },
 
@@ -422,6 +581,7 @@
       lastEl = null;
 
       opts = o;
+      key = o.key || "";
       root = o.element;
       rate = o.rate || 1;
       volume = o.volume == null ? 0.8 : o.volume;
@@ -438,7 +598,23 @@
         });
       });
       idx = 0;
+      startAt = 0;
       root.addEventListener("click", onContentClick);
+
+      // Pick up where this chapter was left last time.
+      const saved = key && readPositions()[key];
+      if (saved && saved.i > 0 && saved.i < pieces.length) {
+        idx = saved.i;
+        setTimeout(() => {
+          if (playing || !pieces[idx]) return;
+          highlight(pieces[idx].el);
+          reportTime();
+          if (opts.onNote)
+            opts.onNote(
+              "Picking up at the highlighted paragraph. Tap any word to start somewhere else.",
+            );
+        }, 0);
+      }
 
       if (!pieces.length) return Promise.reject(new Error("No text to read."));
       // Returned without waiting on anything, so the tap that pressed play
@@ -467,6 +643,12 @@
       let i = pieces.findIndex((p) => p.start + p.len > target);
       if (i === -1) i = pieces.length - 1;
       jumpTo(i, playing);
+    },
+
+    // Start of a part of the page (a chapter, in a range).
+    seekToElement(el, andPlay) {
+      const i = pieces.findIndex((p) => el.contains(p.el));
+      if (i !== -1) jumpTo(i, andPlay);
     },
 
     setRate(r) {
