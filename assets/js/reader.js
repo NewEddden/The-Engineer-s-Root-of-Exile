@@ -706,7 +706,11 @@
     btnNext.addEventListener("click", () => skipTo(next));
 
     selSpeed.value = String(prefs.rate);
-    if (!selSpeed.value) selSpeed.value = "1";
+    if (!selSpeed.value) {
+      // A saved speed that's no longer in the list: back to normal.
+      selSpeed.value = "1";
+      prefs.rate = 1;
+    }
     selSpeed.addEventListener("change", () => {
       prefs.rate = parseFloat(selSpeed.value);
       savePrefs();
