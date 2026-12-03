@@ -34,20 +34,64 @@
 
   let voiceCache = [];
 
+  // Apple's joke voices (robots, bells, whispering). Useless for a novel.
+  const NOVELTY = new Set(
+    [
+      "Albert", "Bad News", "Bahh", "Bells", "Boing", "Bubbles", "Cellos",
+      "Deranged", "Good News", "Hysterical", "Jester", "Organ", "Pipe Organ",
+      "Superstar", "Trinoids", "Whisper", "Wobble", "Zarvox", "Bruce",
+      "Fred", "Junior", "Ralph", "Kathy", "Agnes", "Victoria", "Princess",
+    ].map((n) => n.toLowerCase()),
+  );
+  const isNovelty = (v) =>
+    NOVELTY.has((v.name || "").toLowerCase()) ||
+    /speech\.synthesis\.voice\./i.test(v.voiceURI || "");
+
+  // Better-sounding voices first when the device names no default.
+  const PREFERRED = [
+    "google uk english female", "microsoft sonia", "microsoft libby",
+    "serena", "kate", "stephanie", "martha", "daniel", "arthur",
+    "samantha", "ava", "allison", "karen", "moira", "tessa",
+    "google us english", "microsoft aria", "microsoft jenny", "microsoft zira",
+  ];
+  const rank = (v) => {
+    const n = (v.name || "").toLowerCase();
+    const i = PREFERRED.findIndex((p) => n.startsWith(p));
+    return i === -1 ? PREFERRED.length : i;
+  };
+  const quality = (v) => {
+    const s = (v.voiceURI || "") + " " + (v.name || "");
+    if (/premium/i.test(s)) return 2;
+    if (/enhanced/i.test(s)) return 1;
+    return 0;
+  };
+
   function readVoices() {
     const all = synth.getVoices() || [];
     // The book is in English; other-language voices read it badly.
     const en = all.filter((v) => /^en([-_]|$)/i.test(v.lang || ""));
-    const list = (en.length ? en : all).slice();
-    // Device default first, then on-device voices, then the rest by name.
+    let list = (en.length ? en : all).filter((v) => !isNovelty(v));
+    if (!list.length) list = en.length ? en : all;
+    list = list.slice();
+    // Device default first, then known good voices (higher quality first),
+    // then the rest by name.
     list.sort(
       (a, b) =>
         (b.default ? 1 : 0) - (a.default ? 1 : 0) ||
-        (b.localService ? 1 : 0) - (a.localService ? 1 : 0) ||
+        rank(a) - rank(b) ||
+        quality(b) - quality(a) ||
         a.name.localeCompare(b.name),
     );
     voiceCache = list;
     return list;
+  }
+
+  function voiceLabel(v) {
+    const q = quality(v);
+    // iPhones list some voices twice (basic and Enhanced/Premium download).
+    const tag = q === 2 ? " Premium" : q === 1 ? " Enhanced" : "";
+    const name = /enhanced|premium/i.test(v.name) ? v.name : v.name + tag;
+    return name + (v.lang ? " (" + v.lang + ")" : "");
   }
 
   // Voices often arrive a moment after page load (Chrome loads them lazily).
@@ -161,6 +205,7 @@
   let watchdog = null;
   let lastEl = null;
   let lastUserScroll = 0;
+  let everStarted = false; // speech has worked at least once on this page
 
   // Characters per second at rate 1. Starts at a typical narration pace
   // and is corrected from what the voice actually does.
@@ -325,8 +370,11 @@
       speakCurrent();
     };
 
+    let started = false;
     u.onstart = () => {
       if (myGen !== gen) return;
+      started = true;
+      everStarted = true;
       pieceStart = Date.now();
     };
     u.onend = next;
@@ -357,6 +405,20 @@
     let quiet = 0;
     watchdog = setInterval(() => {
       if (myGen !== gen) return clearInterval(watchdog);
+      // The voice never started at all: stop rather than race silently
+      // through the chapter.
+      if (!started && !everStarted) {
+        if (Date.now() - pieceStart < 5000) return;
+        playing = false;
+        stopSpeech();
+        releaseScreen();
+        opts.onState("paused");
+        if (opts.onError)
+          opts.onError(
+            "The voice didn't start. Try another voice, or tap play again.",
+          );
+        return;
+      }
       if (synth.speaking || synth.pending) {
         quiet = 0;
         return;
@@ -366,13 +428,26 @@
     }, 1000);
   }
 
+  // iPhones mute website speech when the phone is on Silent.
+  const isIOS =
+    /iP(hone|ad|od)/.test(navigator.userAgent) ||
+    (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+  let silentHintShown = false;
+
   function start() {
     playing = true;
+    if (isIOS && !silentHintShown && opts && opts.onNote) {
+      silentHintShown = true;
+      opts.onNote("No sound? Turn off Silent mode. iPhones mute website speech while on Silent.");
+    }
     holdScreen();
     clearInterval(ticker);
     ticker = setInterval(reportTime, 250);
+    if (synth.paused) synth.resume(); // iOS can be left paused
     // Chrome can drop an utterance queued right after cancel(); give it a beat.
-    if (synth.speaking || synth.pending) {
+    // Only cancel our own speech: cancelling the silent iOS unlock line and
+    // speaking again outside the tap gets blocked on iPhone.
+    if (current) {
       stopSpeech();
       ticker = setInterval(reportTime, 250);
       setTimeout(speakCurrent, 80);
@@ -493,10 +568,7 @@
   const engine = {
     voices() {
       return waitForVoices().then((list) =>
-        list.map((v) => ({
-          id: v.voiceURI,
-          name: v.name + (v.lang ? " (" + v.lang + ")" : ""),
-        })),
+        list.map((v) => ({ id: v.voiceURI, name: voiceLabel(v) })),
       );
     },
 
