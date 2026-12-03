@@ -8,9 +8,11 @@
      &mode=listen                          open the Listen tab (single chapter only)
 
    Listen tab
-     The player UI is wired up, but no narration engine ships with it.
-     Plug one in later with EROE.registerTTS(engine). See the TTS ADAPTER
-     section near the bottom for the shape an engine needs. */
+     Narration comes from assets/js/tts-webspeech.js (the browser's own free
+     voices), plugged in through EROE.registerTTS(engine). See the TTS ADAPTER
+     section near the bottom for the shape an engine needs. When a chapter
+     finishes, the next one loads in place and keeps playing (browsers won't
+     start speech on a freshly opened page without a tap). */
 
 (function () {
   const params = new URLSearchParams(location.search);
@@ -152,6 +154,7 @@
     paneRead.hidden = listen;
     paneListen.hidden = !listen;
     document.body.classList.toggle("is-listening", listen);
+    Player.refreshMini();
   }
 
   function switchMode(next) {
@@ -368,17 +371,20 @@
   // SEPARATE MODE
   // ---------------------------------------------------------------------------
 
-  async function renderSingle(chapters) {
+  function renderSingle(chapters) {
     const n = parseInt(params.get("ch") || "", 10);
     let idx = chapters.findIndex((c) => c.n === n);
     if (idx === -1) idx = 0;
+    return showChapter(idx, params.get("autoplay") === "1");
+  }
 
+  async function showChapter(idx, autoplay) {
     currentIndex = idx;
-    currentChapter = chapters[idx];
+    currentChapter = allChapters[idx];
     const ch = currentChapter;
 
-    fillSelect(elSelect, chapters, ch);
-    fillSelect(elSelectBottom, chapters, ch);
+    fillSelect(elSelect, allChapters, ch);
+    fillSelect(elSelectBottom, allChapters, ch);
     wireSingleNav();
 
     document.title = "Ch " + ch.n + ": " + ch.title + " - " + SITE;
@@ -390,11 +396,29 @@
     try {
       elContent.innerHTML = await extractContent(EROE.chapterFile(ch));
       window.scrollTo({ top: 0 });
-      Player.contentReady(elContent);
+      Player.contentReady(elContent, autoplay);
     } catch (e) {
       showError(e);
     }
   }
+
+  // Swap to another chapter without reloading the page. Used by the player,
+  // so narration can carry on into the next chapter.
+  function goToChapter(target, autoplay) {
+    const idx = allChapters.findIndex((c) => c.n === target.n);
+    if (idx === -1) {
+      location.href = singleHref(target.n);
+      return;
+    }
+    const p = new URLSearchParams(location.search);
+    p.set("ch", target.n);
+    p.delete("autoplay");
+    history.pushState(null, "", "read.html?" + p.toString());
+    showChapter(idx, autoplay);
+  }
+
+  // Back/forward after an in-place swap: just load what the URL says.
+  window.addEventListener("popstate", () => location.reload());
 
   // ---------------------------------------------------------------------------
   // ALL / FROM / RANGE MODE
@@ -485,10 +509,15 @@
     let contentEl = null;
     let prev = null;
     let next = null;
+    const btnMini = $("mini-play");
+
     let state = "idle"; // idle | loading | playing | paused | ended
     let duration = NaN;
+    let estimated = false; // engine's duration is a guess
     let loadedFor = null;
     let seeking = false;
+    let wantAutoplay = false;
+    let playerOnScreen = true;
 
     function savePrefs() {
       store.set("eroe.listen", prefs);
@@ -521,11 +550,34 @@
       elStatus.dataset.state = shown;
       elStatusText.textContent = labels[shown] || "";
       const playing = engine && s === "playing";
-      btnPlay.classList.toggle("is-playing", !!playing);
-      btnPlay.setAttribute("aria-label", playing ? "Pause" : "Play");
+      [btnPlay, btnMini].forEach((b) => {
+        if (!b) return;
+        b.classList.toggle("is-playing", !!playing);
+        b.setAttribute("aria-label", playing ? "Pause" : "Play");
+      });
       if ("mediaSession" in navigator && engine) {
         navigator.mediaSession.playbackState = playing ? "playing" : "paused";
       }
+      updateMini();
+    }
+
+    // Floating play/pause for when the player has scrolled off screen.
+    function updateMini() {
+      if (!btnMini) return;
+      const active = state === "playing" || state === "paused";
+      btnMini.hidden = !(
+        engine &&
+        mode === "listen" &&
+        loadedFor != null &&
+        active &&
+        !playerOnScreen
+      );
+    }
+    if (btnMini && "IntersectionObserver" in window) {
+      new IntersectionObserver((entries) => {
+        playerOnScreen = entries[0].isIntersecting;
+        updateMini();
+      }).observe($("player"));
     }
 
     function setTime(t) {
@@ -538,7 +590,8 @@
 
     function setDuration(d) {
       duration = d;
-      elDuration.textContent = fmtTime(d);
+      elDuration.textContent =
+        (estimated && isFinite(d) ? "~" : "") + fmtTime(d);
       inSeek.disabled = !(engine && isFinite(d) && d > 0);
     }
 
@@ -581,12 +634,14 @@
               setTime(t);
             },
             onState: (s) => setStatus(s),
+            onError: (msg) => note(msg),
             onEnded: () => {
               setStatus("ended");
-              if (next) location.href = singleHref(next.n, "&autoplay=1");
+              if (next) goToChapter(next, true);
             },
           })) || {};
         loadedFor = chapter.n;
+        estimated = !!info.estimated;
         setDuration(info.duration);
         setTime(0);
         setStatus("paused");
@@ -634,24 +689,21 @@
       };
       safe("play", togglePlay);
       safe("pause", pause);
-      safe(
-        "previoustrack",
-        prev ? () => (location.href = singleHref(prev.n)) : null,
-      );
-      safe(
-        "nexttrack",
-        next ? () => (location.href = singleHref(next.n)) : null,
-      );
+      safe("previoustrack", prev ? () => skipTo(prev) : null);
+      safe("nexttrack", next ? () => skipTo(next) : null);
+    }
+
+    // Player prev/next swap chapters in place and keep playing if it was.
+    function skipTo(target) {
+      if (!target) return;
+      goToChapter(target, state === "playing");
     }
 
     // ---- control wiring ----
     btnPlay.addEventListener("click", togglePlay);
-    btnPrev.addEventListener("click", () => {
-      if (prev) location.href = singleHref(prev.n);
-    });
-    btnNext.addEventListener("click", () => {
-      if (next) location.href = singleHref(next.n);
-    });
+    if (btnMini) btnMini.addEventListener("click", togglePlay);
+    btnPrev.addEventListener("click", () => skipTo(prev));
+    btnNext.addEventListener("click", () => skipTo(next));
 
     selSpeed.value = String(prefs.rate);
     if (!selSpeed.value) selSpeed.value = "1";
@@ -696,9 +748,11 @@
 
     return {
       setChapter(ch) {
+        if (engine && state === "playing") engine.pause();
         chapter = ch;
         elTitle.textContent = "Chapter " + ch.n + ": " + ch.title;
         loadedFor = null;
+        setStatus("idle");
         setDuration(NaN);
         setTime(0);
         // chapters.json minutes is reading time, not listening time,
@@ -713,10 +767,13 @@
         btnNext.title = n ? "Chapter " + n.n + ": " + n.title : "";
         wireMediaSession();
       },
-      contentReady(el) {
+      contentReady(el, autoplay) {
         contentEl = el;
-        if (engine && mode === "listen" && params.get("autoplay") === "1")
+        wantAutoplay = !!autoplay;
+        if (engine && mode === "listen" && wantAutoplay) {
+          wantAutoplay = false;
           togglePlay();
+        }
       },
       register(e) {
         engine = e;
@@ -727,10 +784,13 @@
           .catch(() => fillVoices([]));
         setStatus("idle");
         wireMediaSession();
-        if (contentEl && mode === "listen" && params.get("autoplay") === "1")
+        if (contentEl && mode === "listen" && wantAutoplay) {
+          wantAutoplay = false;
           togglePlay();
+        }
       },
       pause,
+      refreshMini: () => updateMini(),
     };
   })();
 

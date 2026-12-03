@@ -1379,6 +1379,69 @@ a.mini:hover {
   box-shadow: 0 0 0 2px rgba(201, 162, 75, 0.35);
 }
 
+/* Paragraph being read aloud (tts-webspeech.js). Listen tab only. */
+.chapter-body .tts-para {
+  transition: background-color 0.25s, box-shadow 0.25s;
+  border-radius: 4px;
+}
+.is-listening .chapter-body .tts-para {
+  cursor: pointer;
+}
+.is-listening .chapter-body .tts-para.is-current {
+  background: rgba(201, 162, 75, 0.14);
+  box-shadow: -10px 0 0 rgba(201, 162, 75, 0.14),
+    10px 0 0 rgba(201, 162, 75, 0.14);
+}
+
+/* Floating play/pause while the player is off screen. */
+.mini-play {
+  position: fixed;
+  bottom: 24px;
+  left: 24px;
+  width: 52px;
+  height: 52px;
+  border: 0;
+  padding: 0;
+  border-radius: 50%;
+  background: var(--gold);
+  color: #1a1509;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  z-index: 999;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45);
+  transition: background 0.15s;
+}
+.mini-play[hidden] {
+  display: none;
+}
+.mini-play:hover {
+  background: var(--gold-bright);
+}
+.mini-play:focus-visible {
+  outline: 2px solid var(--gold-bright);
+  outline-offset: 3px;
+}
+.mini-play svg {
+  width: 24px;
+  height: 24px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.mini-play svg .fill {
+  fill: currentColor;
+}
+.mini-play .ic-pause,
+.mini-play.is-playing .ic-play {
+  display: none;
+}
+.mini-play.is-playing .ic-pause {
+  display: block;
+}
+
 @media (max-width: 820px) {
   .view-options {
     grid-template-columns: 1fr;

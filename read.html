@@ -370,7 +370,17 @@
       aria-label="Back to top"
       onclick="window.scrollTo({ top: 0, behavior: 'smooth' })"
     ></button>
+    <!-- Floating play/pause, shown while listening once the player scrolls away -->
+    <button type="button" class="mini-play" id="mini-play" aria-label="Pause" hidden>
+      <svg class="ic-play" viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M8 5.5v13l11-6.5-11-6.5Z" class="fill" />
+      </svg>
+      <svg class="ic-pause" viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M8 5.5v13M16 5.5v13" />
+      </svg>
+    </button>
     <script src="assets/js/data.js"></script>
     <script src="assets/js/reader.js"></script>
+    <script src="assets/js/tts-webspeech.js"></script>
   </body>
 </html>
